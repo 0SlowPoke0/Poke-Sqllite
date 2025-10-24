@@ -1,5 +1,5 @@
-use crate::misc::{print_db_info, print_table_names};
-use anyhow::{bail, Result};
+use crate::misc::{count_rows, print_db_info, print_table_names};
+use anyhow::{bail, Context, Result};
 use std::{fs::File, io::BufReader};
 
 mod db;
@@ -20,12 +20,23 @@ fn main() -> Result<()> {
         ".dbinfo" => {
             let file = File::open(&args[1])?;
             let mut reader = BufReader::new(file);
-            let _ = print_db_info(&mut reader);
+            print_db_info(&mut reader)?;
         }
         ".tables" => {
             let file = File::open(&args[1])?;
             let mut reader = BufReader::new(file);
-            let _ = print_table_names(&mut reader);
+            print_table_names(&mut reader)?;
+        }
+        p if p.to_lowercase().starts_with("select count(*) from") => {
+            let file = File::open(&args[1])?;
+            let mut reader = BufReader::new(file);
+            let lowercase = p.to_lowercase();
+            let table_name = lowercase
+                .strip_prefix("select count(*) from")
+                .context("Failed to strip prefix")?
+                .trim();
+
+            count_rows(table_name, &mut reader)?;
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }
