@@ -1,9 +1,10 @@
-use crate::misc::{count_rows, print_db_info, print_table_names};
+use crate::parser::Database;
 use anyhow::{bail, Context, Result};
 use std::{fs::File, io::BufReader};
 
 mod db;
 mod misc;
+mod parser;
 
 fn main() -> Result<()> {
     // Parse arguments
@@ -14,29 +15,27 @@ fn main() -> Result<()> {
         _ => {}
     }
 
+    let file = File::open(&args[1])?;
+    let reader = BufReader::new(file);
+    let mut db = Database::open(reader)?;
+
     // Parse command and act accordingly
     let command = &args[2];
     match command.as_str() {
         ".dbinfo" => {
-            let file = File::open(&args[1])?;
-            let mut reader = BufReader::new(file);
-            print_db_info(&mut reader)?;
+            db.print_db_info();
         }
         ".tables" => {
-            let file = File::open(&args[1])?;
-            let mut reader = BufReader::new(file);
-            print_table_names(&mut reader)?;
+            db.print_table_names();
         }
         p if p.to_lowercase().starts_with("select count(*) from") => {
-            let file = File::open(&args[1])?;
-            let mut reader = BufReader::new(file);
             let lowercase = p.to_lowercase();
             let table_name = lowercase
                 .strip_prefix("select count(*) from")
                 .context("Failed to strip prefix")?
                 .trim();
 
-            count_rows(table_name, &mut reader)?;
+            db.count_rows(table_name)?;
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }
