@@ -100,7 +100,7 @@ impl<R: Read + Seek> Database<R> {
         for offset in cell_pointer_array.offsets {
             let cell = Cell::from_reader(&mut self.reader, (offset as u64 + page_offset))?;
 
-            for column_name in &columns {
+            for (i, column_name) in columns.iter().enumerate() {
                 let index = required_table
                     .columns
                     .iter()
@@ -108,9 +108,14 @@ impl<R: Read + Seek> Database<R> {
                     .context("columns does not exist in the table")?;
 
                 if let Some(ColumnValue::Text(required_text)) = cell.payload.columns.get(index) {
-                    println!("{}", required_text);
+                    if i > 0 {
+                        print!("|");
+                    }
+                    print!("{}", required_text);
                 }
             }
+
+            println!("")
         }
 
         Ok(())
