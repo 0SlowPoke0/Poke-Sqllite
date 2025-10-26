@@ -3,41 +3,35 @@ use std::io::Read;
 use anyhow::{Context, Result};
 
 pub fn read_varint<R: Read>(reader: &mut R) -> Result<u64> {
-    let mut record_size: u64 = 0;
+    let mut result: u64 = 0;
     let mut byte_buf = [0; 1];
-    let mut shift = 0;
 
-    loop {
+    for i in 0..=8 {
+        // Use a for loop for safety
         reader
             .read_exact(&mut byte_buf)
-            .context("Failed to read byte")?;
+            .context("Failed to read varint byte")?;
 
-        let byte = byte_buf[0]; // Get the byte for easier use
+        let byte = byte_buf[0] as u64;
 
-        // 1. Isolate the 7 data bits (the fix)
-        //    (byte & 0x7F) strips off the 'continue' bit
-        let data_bits = (byte & 0x7F) as u64;
-
-        // 2. Shift those 7 bits into the correct position and add to the result
-        //    (e.g., bits << 0, then bits << 7, then bits << 14)
-        record_size |= data_bits << shift;
-
-        // 3. Check the stop bit (using your method)
-        if (byte >> 7) == 0 {
-            break; // We're done
+        if i == 8 {
+            // This is the 9th byte, just add it all (it has no stop bit)
+            result = (result << 8) | byte;
+            break;
         }
 
-        // 4. If we didn't stop, prepare for the next 7 bits
-        shift += 7;
+        // --- THIS IS THE FIX ---
+        // 1. Shift the existing result *up* by 7 bits
+        // 2. Add the 7 data bits from the new byte
+        result = (result << 7) | (byte & 0x7F);
+        // --- END FIX ---
 
-        // 5. Safety check to prevent infinite loops on malformed data
-        if shift > 63 {
-            // This varint is larger than 9 bytes, which is invalid
-            return Err(anyhow::anyhow!("Varint too large"));
+        if (byte & 0x80) == 0 {
+            // MSB is 0, this is the last byte
+            break;
         }
     }
-
-    Ok(record_size)
+    Ok(result)
 }
 
 pub fn skip_varint<R: Read>(reader: &mut R) -> Result<()> {
@@ -52,4 +46,14 @@ pub fn skip_varint<R: Read>(reader: &mut R) -> Result<()> {
     }
 
     Ok(())
+}
+
+pub fn get_table_name(header: &str) -> Result<String> {
+    let lowercase = header.to_lowercase();
+    let table_name = lowercase
+        .strip_prefix("select count(*) from")
+        .context("Failed to strip prefix")?
+        .trim();
+
+    Ok(table_name.to_string())
 }

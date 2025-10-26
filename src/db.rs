@@ -91,7 +91,7 @@ impl CellPointerArray {
     /// Assumes the file cursor is at the start of the cell pointer array.
     pub fn from_reader<R: Read>(reader: &mut R, cells: usize) -> Result<Self> {
         let mut offsets = Vec::new();
-        let mut cell_array_buffer = vec![0; (2 * cells)];
+        let mut cell_array_buffer = vec![0; 2 * cells];
 
         reader
             .read_exact(&mut cell_array_buffer)
@@ -116,10 +116,10 @@ pub struct Cell {
 }
 
 impl Cell {
-    pub fn from_reader<R: Read + Seek>(reader: &mut R, offset: u16) -> Result<Self> {
+    pub fn from_reader<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<Self> {
         // 1. Seek to the cell's offset
         reader
-            .seek(std::io::SeekFrom::Start(offset as u64))
+            .seek(std::io::SeekFrom::Start(offset))
             .context(format!("Failed to seek to cell offset {}", offset))?;
 
         // 2. Read cell headers (using your `read_record_size` helper,
@@ -180,12 +180,10 @@ impl Record {
 
         // 3. Loop through the codes and parse the data for each one
         let mut columns = Vec::new();
-        for (i, code) in type_codes.iter().enumerate() {
+        for (_, code) in type_codes.iter().enumerate() {
             // We only care about columns 0, 1, and 2
-            if i >= 4 {
-                break; // Stop parsing, we don't need rootpage or sql
-            }
-            // --- END FIX ---
+
+            // // --- END FIX ---
 
             let value = Self::parse_column(&mut cursor, *code)?;
             columns.push(value);

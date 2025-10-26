@@ -1,0 +1,31 @@
+
+
+WHITESPACE = _{ " " | "\t" | "\n" | "\r" }
+
+
+
+CreateTable = {
+    SOI ~ // Start of Input
+    KEYWORD_CREATE ~ KEYWORD_TABLE ~
+    Identifier ~ // The name of the table
+    LPAREN ~
+    ColumnList ~
+    RPAREN ~
+    (";")? ~ // Optional trailing semicolon
+    EOI // End of Input
+}
+
+KEYWORD_CREATE = ${ ^"create" }
+KEYWORD_TABLE  = ${ ^"table" }
+LPAREN = { "(" }
+RPAREN = { ")" }
+COMMA  = { "," }
+
+
+ColumnList = { ColumnDef ~ (COMMA ~ ColumnDef)* }
+
+ColumnDef = { Identifier ~ TypeInfo? }
+
+TypeInfo = _{ (!(COMMA | RPAREN) ~ ANY)+ }
+
+Identifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }

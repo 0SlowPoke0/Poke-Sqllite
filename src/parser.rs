@@ -1,12 +1,18 @@
 use std::io::{Read, Seek};
 
 use anyhow::{Context, Ok, Result};
+use pest::Parser;
 
-use crate::db::{BTreePageHeader, Cell, CellPointerArray, ColumnValue, FileHeader};
+use crate::{
+    db::{BTreePageHeader, Cell, CellPointerArray, ColumnValue, FileHeader},
+    schema_parser::{parse_sql_column_names, Rule, Schema_parser},
+};
 
+#[derive(Debug)]
 pub struct TableInfo {
     pub table_name: String,
     pub root_page: i64, // The page number where this table's data starts
+    pub columns: Vec<String>,
 }
 
 pub struct Database<R: Read + Seek> {
@@ -28,15 +34,8 @@ impl<R: Read + Seek> Database<R> {
         let mut tables = Vec::new();
 
         for offset in cell_pointer_array.offsets {
-            let cell = Cell::from_reader(&mut reader, offset)?;
-
-            if let (Some(ColumnValue::Text(name)), Some(ColumnValue::Integer(root_page))) =
-                (cell.payload.columns.get(2), cell.payload.columns.get(3))
-            {
-                tables.push(TableInfo {
-                    table_name: name.clone(),
-                    root_page: *root_page,
-                });
+            if let Some(table_info) = parse_table_info_from_cell(&mut reader, offset as u64)? {
+                tables.push(table_info);
             }
         }
 
@@ -74,8 +73,79 @@ impl<R: Read + Seek> Database<R> {
 
         // 4. Read that page's header
         let page_header = BTreePageHeader::from_reader(&mut self.reader)?;
+        let cells = page_header.number_of_cells as usize;
 
-        println!("{}", page_header.number_of_cells);
+        println!("{}", cells);
+
         Ok(())
+    }
+
+    pub fn print_columns_values(&mut self, table_name: &str, columns: Vec<&str>) -> Result<()> {
+        let required_table = self
+            .tables
+            .iter()
+            .find(|t| t.table_name == table_name)
+            .context("Table does not exist in the db")?;
+
+        let page_offset = self.page_size as u64 * (required_table.root_page as u64 - 1);
+
+        self.reader.seek(std::io::SeekFrom::Start(page_offset))?;
+
+        let page_header = BTreePageHeader::from_reader(&mut self.reader)?;
+
+        let cells = page_header.number_of_cells as usize;
+
+        let cell_pointer_array = CellPointerArray::from_reader(&mut self.reader, cells)?;
+
+        for offset in cell_pointer_array.offsets {
+            let cell = Cell::from_reader(&mut self.reader, (offset as u64 + page_offset))?;
+
+            for column_name in &columns {
+                let index = required_table
+                    .columns
+                    .iter()
+                    .position(|column| column == column_name)
+                    .context("columns does not exist in the table")?;
+
+                if let Some(ColumnValue::Text(required_text)) = cell.payload.columns.get(index) {
+                    println!("{}", required_text);
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn parse_table_info_from_cell<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64, // Assuming offset is u64
+) -> Result<Option<TableInfo>> {
+    let cell = Cell::from_reader(reader, offset)?;
+
+    // This `if let` is much cleaner now.
+    if let (
+        Some(ColumnValue::Text(name)),
+        Some(ColumnValue::Integer(root_page)),
+        Some(ColumnValue::Text(sql)),
+    ) = (
+        cell.payload.columns.get(2),
+        cell.payload.columns.get(3),
+        cell.payload.columns.get(4),
+    ) {
+        // Call our other helper!
+        let columns = parse_sql_column_names(sql)?;
+
+        let table_info = TableInfo {
+            table_name: name.clone(),
+            root_page: *root_page,
+            columns,
+        };
+
+        // It's a table, return Some(info)
+        Ok(Some(table_info))
+    } else {
+        // Not a table (e.g., an index), return None
+        Ok(None)
     }
 }

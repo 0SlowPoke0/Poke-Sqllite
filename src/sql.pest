@@ -1,0 +1,17 @@
+
+WHITESPACE = _{ SP }
+SelectStatement = {
+    KEYWORD_SELECT ~ ColumnList ~ KEYWORD_FROM ~ Identifier ~ EOI
+}
+
+
+ColumnList      = { Identifier ~ (Sep ~ Identifier)* }
+Sep             =  { "," }
+SP              =  { " " | "\t" | "\n" | "\r" }
+
+
+Identifier      = @{ (ASCII_ALPHANUMERIC | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
+
+
+KEYWORD_SELECT  = ${ ^"select" }
+KEYWORD_FROM    = ${ ^"from" }
