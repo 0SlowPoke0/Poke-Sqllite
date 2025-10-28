@@ -1,17 +1,43 @@
+// Use pest's built-in whitespace handling for spaces, tabs, and newlines
+WHITESPACE = _{ " " | "\t" | "\n" | "\r" }
 
-WHITESPACE = _{ SP }
+// --- Top-level rule ---
 SelectStatement = {
-    KEYWORD_SELECT ~ ColumnList ~ KEYWORD_FROM ~ Identifier ~ EOI
+    SOI ~ // Start of Input
+    KEYWORD_SELECT ~ ColumnList ~ 
+    KEYWORD_FROM ~ TableName ~ 
+    WHERE_CLAUSE? ~ // The '?' makes the WHERE clause optional
+    EOI // End of Input
 }
 
+// --- Keywords (case-insensitive using "i") ---
+KEYWORD_SELECT = ${ ^"select" }
+KEYWORD_FROM   = ${ ^"from" }
+KEYWORD_WHERE  = ${ ^"where" }
+KEYWORD_NULL   = ${ ^"null" }
 
-ColumnList      = { Identifier ~ (Sep ~ Identifier)* }
-Sep             =  { "," }
-SP              =  { " " | "\t" | "\n" | "\r" }
+// --- Column List ---
+ColumnList = { Asterisk | (Identifier ~ (COMMA ~ Identifier)*) }
+Asterisk   =  { "*" }
+COMMA      =  { "," }
 
+// --- Table Name ---
+// A table name is just an Identifier, but we give it a specific rule name
+// so we can find it easily in the parse tree.
+TableName  = { Identifier }
 
-Identifier      = @{ (ASCII_ALPHANUMERIC | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
+// --- WHERE Clause ---
+WHERE_CLAUSE = { KEYWORD_WHERE ~ FilterColumn ~ EQ ~ FilterValue }
+FilterColumn = { Identifier }
+EQ           = { "=" }
+FilterValue  = { StringLiteral | Number | KEYWORD_NULL }
 
+// --- Primitives ---
+// Identifier: Must start with a letter or underscore
+Identifier    = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
 
-KEYWORD_SELECT  = ${ ^"select" }
-KEYWORD_FROM    = ${ ^"from" }
+// StringLiteral: Captures anything between two single quotes
+StringLiteral = @{ "'" ~ (!"'" ~ ANY)* ~ "'" } // e.g., 'Yellow'
+
+// Number: Matches integers (100) and floats (19.99)
+Number        = @{ ("-" | "+")? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? }

@@ -1,9 +1,14 @@
-use crate::{misc::get_table_name, parser::Database, sql_parse::SQLParse};
+use crate::{
+    misc::get_table_name,
+    parser::Database,
+    sql_parse::{parse_select_statement, SQLParse},
+};
 use anyhow::{bail, Context, Result};
 use pest::Parser;
 use std::{fs::File, io::BufReader};
 
 mod db;
+mod helper;
 mod misc;
 mod parser;
 mod schema_parser;
@@ -36,38 +41,14 @@ fn main() -> Result<()> {
             db.count_rows(&table_name)?;
         }
 
-        p if p.to_lowercase().starts_with("select") => {
-            let mut table_name = String::new();
-            let mut column_list = Vec::new();
-            match SQLParse::parse(sql_parse::Rule::SelectStatement, p) {
-                Ok(mut pairs) => {
-                    if let Some(select_statement) = pairs.next() {
-                        for pair in select_statement.into_inner() {
-                            match pair.as_rule() {
-                                sql_parse::Rule::ColumnList => {
-                                    for column_identifier in pair.into_inner() {
-                                        if column_identifier.as_rule()
-                                            == sql_parse::Rule::Identifier
-                                        {
-                                            column_list.push(column_identifier.as_str());
-                                        }
-                                    }
-                                }
-                                sql_parse::Rule::Identifier => {
-                                    table_name = String::from(pair.as_str());
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    println!("Parse failed {}", e);
-                }
+        p if p.to_lowercase().starts_with("select") => match parse_select_statement(p) {
+            Ok(select_query) => {
+                db.print_columns_values(select_query)?;
             }
-
-            db.print_columns_values(&table_name, column_list)?;
-        }
+            Err(e) => {
+                println!("Parse failed {}", e);
+            }
+        },
 
         _ => bail!("Missing or invalid command passed: {}", command),
     }

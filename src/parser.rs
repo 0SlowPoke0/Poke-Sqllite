@@ -5,7 +5,9 @@ use pest::Parser;
 
 use crate::{
     db::{BTreePageHeader, Cell, CellPointerArray, ColumnValue, FileHeader},
+    helper::compare_values,
     schema_parser::{parse_sql_column_names, Rule, Schema_parser},
+    sql_parse::SelectQuery,
 };
 
 #[derive(Debug)]
@@ -80,11 +82,11 @@ impl<R: Read + Seek> Database<R> {
         Ok(())
     }
 
-    pub fn print_columns_values(&mut self, table_name: &str, columns: Vec<&str>) -> Result<()> {
+    pub fn print_columns_values(&mut self, select_query: SelectQuery) -> Result<()> {
         let required_table = self
             .tables
             .iter()
-            .find(|t| t.table_name == table_name)
+            .find(|t| t.table_name == select_query.table_name)
             .context("Table does not exist in the db")?;
 
         let page_offset = self.page_size as u64 * (required_table.root_page as u64 - 1);
@@ -100,7 +102,28 @@ impl<R: Read + Seek> Database<R> {
         for offset in cell_pointer_array.offsets {
             let cell = Cell::from_reader(&mut self.reader, (offset as u64 + page_offset))?;
 
-            for (i, column_name) in columns.iter().enumerate() {
+            // if where clause present check whether the table column satisfies the required given clause if not the go to next table and skip printing column data
+            if let Some(clause) = &select_query.filter {
+                let required_column = &clause.column;
+                let required_value = &clause.value;
+
+                let index = required_table
+                    .columns
+                    .iter()
+                    .position(|column| column == required_column)
+                    .context("columns does not exist in the table")?;
+
+                let Some(stored_value) = cell.payload.columns.get(index) else {
+                    continue;
+                };
+
+                if !compare_values(stored_value, required_value) {
+                    continue;
+                }
+            }
+
+            // if where clauses passes check the print the required columns data
+            for (i, column_name) in select_query.columns.iter().enumerate() {
                 let index = required_table
                     .columns
                     .iter()
