@@ -28,4 +28,9 @@ ColumnDef = { Identifier ~ TypeInfo? }
 
 TypeInfo = _{ (!(COMMA | RPAREN) ~ ANY)+ }
 
-Identifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }
+Identifier = { QuotedIdentifier | UnquotedIdentifier }
+
+QuotedIdentifier = { "\"" ~ InnerQuoted ~ "\"" }
+InnerQuoted = @{ (!"\"" ~ ANY)* }
+
+UnquotedIdentifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }

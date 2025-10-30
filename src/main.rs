@@ -43,7 +43,7 @@ fn main() -> Result<()> {
 
         p if p.to_lowercase().starts_with("select") => match parse_select_statement(p) {
             Ok(select_query) => {
-                db.print_columns_values(select_query)?;
+                db.print_columns_values2(select_query)?;
             }
             Err(e) => {
                 println!("Parse failed {}", e);

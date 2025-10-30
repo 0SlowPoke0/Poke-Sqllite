@@ -1,6 +1,6 @@
 use std::io::{Cursor, Read, Seek};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Context, Ok, Result};
 
 use crate::misc::{read_varint, skip_varint};
 
@@ -25,8 +25,13 @@ impl FileHeader {
 
 /// Represents the 8 or 12-byte B-tree page header
 pub struct BTreePageHeader {
-    pub page_type: u8,
+    pub page_type: PageType,
     pub number_of_cells: u16,
+}
+
+pub enum PageType {
+    Leaf,
+    Interior(u32),
 }
 
 impl BTreePageHeader {
@@ -49,7 +54,7 @@ impl BTreePageHeader {
                 let number_of_cells = u16::from_be_bytes([buf[2], buf[3]]);
 
                 Ok(Self {
-                    page_type,
+                    page_type: PageType::Leaf,
                     number_of_cells,
                 })
             }
@@ -62,8 +67,11 @@ impl BTreePageHeader {
                 // Number of cells is at offset 3, so index 2 in our `buf`
                 let number_of_cells = u16::from_be_bytes([buf[2], buf[3]]);
 
+                // Read the right most pointer
+                let right_most_pointer = u32::from_be_bytes([buf[7], buf[8], buf[9], buf[10]]);
+
                 Ok(Self {
-                    page_type,
+                    page_type: PageType::Interior(right_most_pointer),
                     number_of_cells,
                 })
             }
@@ -111,35 +119,82 @@ impl CellPointerArray {
     }
 }
 
+#[derive(Debug)]
 pub struct Cell {
+    pub cell_type: CellType,
+}
+
+#[derive(Debug)]
+
+pub enum CellType {
+    InteriorCell(InteriorCellData),
+    LeafCell(LeafCellData),
+}
+
+#[derive(Debug)]
+pub struct LeafCellData {
+    row_id: u64,
     pub payload: Record,
 }
 
+#[derive(Debug)]
+pub struct InteriorCellData {
+    row_id: u64,
+    pub pointer: u32,
+}
+
 impl Cell {
-    pub fn from_reader<R: Read + Seek>(reader: &mut R, offset: u64) -> Result<Self> {
+    pub fn from_reader<R: Read + Seek>(
+        reader: &mut R,
+        offset: u64,
+        page_header: &BTreePageHeader,
+    ) -> Result<Self> {
         // 1. Seek to the cell's offset
+
         reader
             .seek(std::io::SeekFrom::Start(offset))
             .context(format!("Failed to seek to cell offset {}", offset))?;
 
-        // 2. Read cell headers (using your `read_record_size` helper,
-        //    which should be renamed to `read_varint`)
-        let payload_size = read_varint(reader)? as usize;
-        skip_varint(reader)?; // (using your `skip_rowid` helper, renamed)
+        match page_header.page_type {
+            PageType::Leaf => {
+                // 2. Read cell headers (using your `read_record_size` helper,
+                //    which should be renamed to `read_varint`)
+                let payload_size = read_varint(reader)? as usize;
+                let row_id = read_varint(reader)?; // (using your `skip_rowid` helper, renamed)
 
-        // 3. Read the entire payload (record) into a buffer
-        let mut payload_bytes = vec![0; payload_size];
-        reader
-            .read_exact(&mut payload_bytes)
-            .context("Failed to read payload bytes")?;
+                // 3. Read the entire payload (record) into a buffer
+                let mut payload_bytes = vec![0; payload_size];
+                reader
+                    .read_exact(&mut payload_bytes)
+                    .context("Failed to read payload bytes")?;
 
-        // 4. Parse that raw buffer into a structured Record
-        let payload = Record::from_payload(&payload_bytes)?;
+                // 4. Parse that raw buffer into a structured Record
+                let mut payload = Record::from_payload(&payload_bytes)?;
+                payload
+                    .columns
+                    .insert(0, ColumnValue::Integer(row_id as i64));
 
-        Ok(Cell { payload })
+                let cell = CellType::LeafCell(LeafCellData { row_id, payload });
+
+                return Ok(Cell { cell_type: cell });
+            }
+            PageType::Interior(..) => {
+                let mut payload_bytes = [0; 4];
+                reader.read_exact(&mut payload_bytes)?;
+
+                let pointer = u32::from_be_bytes(payload_bytes);
+                let row_id = read_varint(reader)?; // (using your `skip_rowid` helper, renamed)
+
+                let cell_type = CellType::InteriorCell(InteriorCellData {
+                    row_id: row_id,
+                    pointer,
+                });
+                return Ok(Cell { cell_type });
+            }
+        }
     }
 }
-
+#[derive(Debug)]
 pub struct Record {
     pub columns: Vec<ColumnValue>,
 }
@@ -181,10 +236,6 @@ impl Record {
         // 3. Loop through the codes and parse the data for each one
         let mut columns = Vec::new();
         for (_, code) in type_codes.iter().enumerate() {
-            // We only care about columns 0, 1, and 2
-
-            // // --- END FIX ---
-
             let value = Self::parse_column(&mut cursor, *code)?;
             columns.push(value);
         }
