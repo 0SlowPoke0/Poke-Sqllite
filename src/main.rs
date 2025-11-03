@@ -9,6 +9,7 @@ use std::{fs::File, io::BufReader};
 
 mod db;
 mod helper;
+mod index_parser;
 mod misc;
 mod parser;
 mod schema_parser;

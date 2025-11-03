@@ -1,0 +1,37 @@
+// Use pest's built-in whitespace handling
+WHITESPACE = _{ " " | "\t" | "\n" | "\r" }
+
+// --- Top-level rule: CreateIndex ---
+CreateIndex = {
+    SOI ~ // Start of Input
+    KEYWORD_CREATE ~ KEYWORD_INDEX ~
+    IndexName ~
+    KEYWORD_ON ~
+    TableName ~
+    LPAREN ~
+    IndexedColumnList ~
+    RPAREN ~
+    (";")? ~
+    EOI // End of Input
+}
+
+// --- Keywords (case-insensitive) ---
+KEYWORD_CREATE = ${ ^"create" }
+KEYWORD_INDEX  = ${ ^"index" }
+KEYWORD_ON     = ${ ^"on" }
+
+// --- Re-usable rules ---
+LPAREN = { "(" }
+RPAREN = { ")" }
+COMMA  = { "," }
+
+// --- CreateIndex rules ---
+IndexName         = { Identifier }
+TableName         = { Identifier }
+IndexedColumnList = { Identifier ~ (COMMA ~ Identifier)* } 
+
+// --- Primitives ---
+Identifier = { QuotedIdentifier | UnquotedIdentifier }
+QuotedIdentifier   = { "\"" ~ InnerQuoted ~ "\"" }
+InnerQuoted        = @{ (!"\"" ~ ANY)* }
+UnquotedIdentifier = @{ (ASCII_ALPHA | "_") ~ (ASCII_ALPHANUMERIC | "_")* }

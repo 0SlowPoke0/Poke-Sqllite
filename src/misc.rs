@@ -34,20 +34,6 @@ pub fn read_varint<R: Read>(reader: &mut R) -> Result<u64> {
     Ok(result)
 }
 
-pub fn skip_varint<R: Read>(reader: &mut R) -> Result<()> {
-    let mut buffer = [0; 1];
-
-    loop {
-        reader.read_exact(&mut buffer)?;
-
-        if buffer[0] >> 7 == 0 {
-            break;
-        }
-    }
-
-    Ok(())
-}
-
 pub fn get_table_name(header: &str) -> Result<String> {
     let lowercase = header.to_lowercase();
     let table_name = lowercase

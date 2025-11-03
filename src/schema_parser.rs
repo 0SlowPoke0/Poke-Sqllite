@@ -1,6 +1,14 @@
-use anyhow::{Context, Result};
+use std::io::{Read, Seek};
+
+use anyhow::{bail, Context, Result};
 use pest::Parser;
 use pest_derive::Parser;
+
+use crate::{
+    db::{BTreePageHeader, Cell, CellType, ColumnValue, IndexInfo},
+    index_parser::parse_sql_index_info,
+    parser::{SchemaEntry, TableInfo},
+};
 
 #[derive(Parser)]
 #[grammar = "schema_parser.pest"]
@@ -35,4 +43,77 @@ pub fn parse_sql_column_names(sql: &str) -> Result<Vec<String>> {
         }
     }
     Ok(column_list)
+}
+
+pub fn parse_schema_cell<R: Read + Seek>(
+    reader: &mut R,
+    offset: u64,
+    page_header: &BTreePageHeader,
+) -> Result<SchemaEntry> {
+    let cell = Cell::from_reader(reader, offset, page_header)?;
+
+    match cell.cell_type {
+        CellType::LeafCell(data) => {
+            // Column 1 is 'type' (e.g., 'table', 'index')
+            let Some(ColumnValue::Text(entry_type)) = data.payload.columns.get(1) else {
+                return Ok(SchemaEntry::None);
+            };
+
+            match entry_type.as_str() {
+                "table" => {
+                    if let (
+                        Some(ColumnValue::Text(name)),
+                        Some(ColumnValue::Integer(root_page)),
+                        Some(ColumnValue::Text(sql)),
+                    ) = (
+                        data.payload.columns.get(2),
+                        data.payload.columns.get(4),
+                        data.payload.columns.get(5),
+                    ) {
+                        let columns = parse_sql_column_names(sql)?;
+                        let mut columns_with_id = vec!["id".to_string()];
+                        columns_with_id.extend(columns);
+
+                        let table_info = TableInfo {
+                            table_name: name.clone(),
+                            root_page: *root_page as u64,
+                            columns: columns_with_id,
+                        };
+                        Ok(SchemaEntry::Table(table_info))
+                    } else {
+                        Ok(SchemaEntry::None)
+                    }
+                }
+                "index" => {
+                    if let (
+                        Some(ColumnValue::Text(index_name)),
+                        Some(ColumnValue::Text(table_name)),
+                        Some(ColumnValue::Integer(root_page)),
+                        Some(ColumnValue::Text(sql)),
+                    ) = (
+                        data.payload.columns.get(2),
+                        data.payload.columns.get(3),
+                        data.payload.columns.get(4),
+                        data.payload.columns.get(5),
+                    ) {
+                        // Use our new parser!
+                        let (_, _, indexed_column) = parse_sql_index_info(sql)?;
+                        let index_info = IndexInfo {
+                            index_name: index_name.clone(),
+                            table_name: table_name.clone(),
+                            root_page: *root_page as u64,
+                            indexed_column: indexed_column.clone(),
+                        };
+                        Ok(SchemaEntry::Index(index_info))
+                    } else {
+                        Ok(SchemaEntry::None)
+                    }
+                }
+                _ => Ok(SchemaEntry::None),
+            }
+        }
+        _ => {
+            bail!("Can't parse schema info from Interior cell")
+        }
+    }
 }

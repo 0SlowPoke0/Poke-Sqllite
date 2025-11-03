@@ -1,14 +1,26 @@
-use std::io::{Read, Seek};
+use std::{
+    cmp::Ordering,
+    io::{Read, Seek},
+};
 
 use anyhow::{bail, Context, Ok, Result};
 use pest::Parser;
 
 use crate::{
-    db::{BTreePageHeader, Cell, CellPointerArray, CellType, ColumnValue, FileHeader, PageType},
-    helper::compare_values,
-    schema_parser::parse_sql_column_names,
-    sql_parse::SelectQuery,
+    db::{
+        BTreePageHeader, Cell, CellPointerArray, CellType, ColumnValue, FileHeader, IndexInfo,
+        PageType, Record,
+    },
+    helper::{compare_values, compare_values_ordered},
+    schema_parser::{parse_schema_cell, parse_sql_column_names},
+    sql_parse::{FilterValue, SelectQuery},
 };
+
+pub enum SchemaEntry {
+    Table(TableInfo),
+    Index(IndexInfo),
+    None,
+}
 
 #[derive(Debug, Clone)]
 pub struct TableInfo {
@@ -18,9 +30,10 @@ pub struct TableInfo {
 }
 
 pub struct Database<R: Read + Seek> {
-    pub reader: R,              // The file reader
-    pub page_size: u16,         // The page size (read once)
-    pub tables: Vec<TableInfo>, // A map of all tables (parsed once)
+    pub reader: R,               // The file reader
+    pub page_size: u16,          // The page size (read once)
+    pub tables: Vec<TableInfo>,  // A map of all tables (parsed once)
+    pub indexes: Vec<IndexInfo>, // <-- ADD THI
 }
 
 impl<R: Read + Seek> Database<R> {
@@ -31,15 +44,18 @@ impl<R: Read + Seek> Database<R> {
         let page1_header = BTreePageHeader::from_reader(&mut reader)?;
         let cells = page1_header.number_of_cells as usize;
 
+        let mut indexes = Vec::new();
+
         let cell_pointer_array = CellPointerArray::from_reader(&mut reader, cells)?;
 
         let mut tables = Vec::new();
 
         for offset in cell_pointer_array.offsets {
-            if let Some(table_info) =
-                parse_table_info_from_cell(&mut reader, offset as u64, &page1_header)?
-            {
-                tables.push(table_info);
+            // Note: page 1 offset is just `offset`
+            match parse_schema_cell(&mut reader, offset as u64, &page1_header)? {
+                SchemaEntry::Table(info) => tables.push(info),
+                SchemaEntry::Index(info) => indexes.push(info), // <-- Add this
+                SchemaEntry::None => {}
             }
         }
 
@@ -47,6 +63,7 @@ impl<R: Read + Seek> Database<R> {
             reader,
             page_size,
             tables,
+            indexes,
         })
     }
 
@@ -84,31 +101,31 @@ impl<R: Read + Seek> Database<R> {
         Ok(())
     }
 
-    pub fn print_columns_values2(&mut self, select_query: SelectQuery) -> Result<()> {
-        // 1. Find the table info and clone it in a separate block
-        let (root_page, table_clone) = {
-            let required_table_ref = self
-                .tables
-                .iter()
-                .find(|t| t.table_name == select_query.table_name)
-                .context("Table does not exist in the db")?;
+    // pub fn print_columns_values2(&mut self, select_query: SelectQuery) -> Result<()> {
+    //     // 1. Find the table info and clone it in a separate block
+    //     let (root_page, table_clone) = {
+    //         let required_table_ref = self
+    //             .tables
+    //             .iter()
+    //             .find(|t| t.table_name == select_query.table_name)
+    //             .context("Table does not exist in the db")?;
 
-            // Clone the data and get the root page
-            (required_table_ref.root_page, required_table_ref.clone())
-        }; // <-- The immutable borrow of `self.tables` ends here
+    //         // Clone the data and get the root page
+    //         (required_table_ref.root_page, required_table_ref.clone())
+    //     }; // <-- The immutable borrow of `self.tables` ends here
 
-        // 2. Start the recursive traversal
-        // Now we can mutably borrow `self.reader` because `self` is no longer borrowed
-        Self::traverse_and_print_page(
-            &mut self.reader,      // Pass the reader
-            self.page_size as u32, // Pass the page size
-            root_page,
-            &table_clone,
-            &select_query,
-        )?;
+    //     // 2. Start the recursive traversal
+    //     // Now we can mutably borrow `self.reader` because `self` is no longer borrowed
+    //     Self::traverse_and_print_page(
+    //         &mut self.reader,      // Pass the reader
+    //         self.page_size as u32, // Pass the page size
+    //         root_page,
+    //         &table_clone,
+    //         &select_query,
+    //     )?;
 
-        Ok(())
-    }
+    //     Ok(())
+    // }
 
     // This is now a standalone helper function, not a method on `Database`
     fn traverse_and_print_page<T: Read + Seek>(
@@ -174,6 +191,7 @@ impl<R: Read + Seek> Database<R> {
                         Cell::from_reader(reader, offset as u64 + page_offset, &page_header)?;
 
                     if let CellType::LeafCell(data) = cell.cell_type {
+                        // println!("data {:?}", data);
                         // --- (Filter logic) ---
                         if let Some(clause) = &select_query.filter {
                             let index = required_table
@@ -198,6 +216,7 @@ impl<R: Read + Seek> Database<R> {
                                 .iter()
                                 .position(|column| column == column_name)
                                 .context("columns does not exist in the table")?;
+                            // println!("index {:?}", index);
 
                             if let Some(ColumnValue::Text(required_text)) =
                                 data.payload.columns.get(index)
@@ -232,50 +251,244 @@ impl<R: Read + Seek> Database<R> {
 
         Ok(())
     }
-}
 
-fn parse_table_info_from_cell<R: Read + Seek>(
-    reader: &mut R,
-    offset: u64,
-    page_header: &BTreePageHeader, // Assuming offset is u64
-) -> Result<Option<TableInfo>> {
-    let cell = Cell::from_reader(reader, offset, page_header)?;
-    // print!("cell {:?}", cell);
+    fn print_record_columns(
+        record: &Record,
+        table_info: &TableInfo,
+        select_query: &SelectQuery,
+    ) -> Result<()> {
+        let mut first = true;
 
-    match cell.cell_type {
-        CellType::LeafCell(data) => {
-            if let (
-                Some(ColumnValue::Text(name)),
-                Some(ColumnValue::Integer(root_page)),
-                Some(ColumnValue::Text(sql)),
-            ) = (
-                data.payload.columns.get(2),
-                data.payload.columns.get(4),
-                data.payload.columns.get(5),
-            ) {
-                // Call our other helper!
-                let columns = parse_sql_column_names(sql)?;
+        for column_name in &select_query.columns {
+            let mut index = table_info
+                .columns
+                .iter()
+                .position(|c| c == column_name)
+                .context(format!("Column {} not found", column_name))?;
 
-                let mut columns_with_id = vec!["id".to_string()];
-                columns_with_id.extend(columns);
+            // if column_name == "name" {
+            //     index = 2
+            // }
 
-                let table_info = TableInfo {
-                    table_name: name.clone(),
-                    root_page: *root_page as u64,
-                    columns: columns_with_id,
-                };
-
-                // It's a table, return Some(info)
-                Ok(Some(table_info))
-            } else {
-                // Not a table (e.g., an index), return None
-                Ok(None)
+            if let Some(value) = record.columns.get(index) {
+                if !first {
+                    print!("|");
+                }
+                match value {
+                    ColumnValue::Text(s) => print!("{}", s),
+                    ColumnValue::Integer(i) => print!("{}", i),
+                    ColumnValue::IntegerZero => print!("0"),
+                    ColumnValue::IntegerOne => print!("1"),
+                    ColumnValue::Float(f) => print!("{}", f),
+                    ColumnValue::Null => print!(""), // Print empty for NULL
+                    ColumnValue::Blob(_) => print!("[BLOB]"),
+                }
+                first = false;
             }
         }
-        CellType::InteriorCell(_) => {
-            bail!("Can't parse table info from Interior cell")
+        println!();
+        Ok(())
+    }
+
+    pub fn print_columns_values2(&mut self, select_query: SelectQuery) -> Result<()> {
+        // 1. Find the table info
+        let table_info = self
+            .tables
+            .iter()
+            .find(|t| t.table_name == select_query.table_name)
+            .context("Table does not exist in the db")?
+            .clone(); // Clone to avoid borrow issues
+
+        // 2. Decide: Index Scan or Table Scan?
+        let mut index_to_use: Option<&IndexInfo> = None;
+        if let Some(clause) = &select_query.filter {
+            for index in &self.indexes {
+                if index.table_name == select_query.table_name
+                    && index.indexed_column == clause.column
+                {
+                    index_to_use = Some(index);
+                    break;
+                }
+            }
+        }
+
+        // 3. Execute the query
+        match index_to_use {
+            // --- CASE 1: INDEX SCAN (The fast path!) ---
+            Some(index) => {
+                // Get the filter value
+                let filter_value = &select_query.filter.as_ref().unwrap().value;
+
+                // Step A: Search the index to get rowids
+                let row_ids = self.find_rowids_from_index(index.root_page, filter_value)?;
+
+                // Step B: Fetch each row by its rowid from the *table*
+                for rowid in row_ids {
+                    if let Some(record) = self.fetch_row_by_rowid(table_info.root_page, rowid)? {
+                        // Step C: Print the record
+                        Self::print_record_columns(&record, &table_info, &select_query)?;
+                    }
+                }
+            }
+
+            // --- CASE 2: FULL TABLE SCAN (The slow path) ---
+            None => {
+                Self::traverse_and_print_page(
+                    &mut self.reader,
+                    self.page_size as u32,
+                    table_info.root_page,
+                    &table_info,
+                    &select_query,
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn find_rowids_from_index(
+        &mut self,
+        page_num: u64,
+        filter_value: &FilterValue,
+    ) -> Result<Vec<u64>> {
+        let (page_start, header_offset) = if page_num == 1 {
+            // Page 1: page starts at 0, header is at 100
+            (0, 100)
+        } else {
+            // Other pages: page starts at (n-1)*size, header is at (n-1)*size
+            let start = (page_num - 1) * self.page_size as u64;
+            (start, start)
+        };
+
+        self.reader.seek(std::io::SeekFrom::Start(header_offset))?;
+        // ---
+        let page_header = BTreePageHeader::from_reader(&mut self.reader)?;
+        let cell_pointer_array =
+            CellPointerArray::from_reader(&mut self.reader, page_header.number_of_cells as usize)?;
+
+        match page_header.page_type {
+            // --- Index Interior Page (Search) ---
+            PageType::InteriorIndex(right_most_pointer) => {
+                for offset in cell_pointer_array.offsets {
+                    let cell = Cell::from_reader(
+                        &mut self.reader,
+                        offset as u64 + page_start,
+                        &page_header,
+                    )?;
+
+                    if let CellType::InteriorIndexCell(data) = cell.cell_type {
+                        // Key is in payload[0] for a simple index
+                        let key = data.key.columns.get(0).context("Index key missing")?;
+
+                        match compare_values_ordered(key, filter_value) {
+                            Ordering::Less | Ordering::Equal => {
+                                // Key <= Filter, keep searching right
+                                continue;
+                            }
+                            Ordering::Greater => {
+                                // Key > Filter, go down left child
+                                return self
+                                    .find_rowids_from_index(data.pointer as u64, filter_value);
+                            }
+                        }
+                    }
+                }
+                // We're > all keys, go down right-most pointer
+                self.find_rowids_from_index(right_most_pointer as u64, filter_value)
+            }
+
+            // --- Index Leaf Page (Find) ---
+            PageType::LeafIndex => {
+                let mut row_ids = Vec::new();
+                for offset in cell_pointer_array.offsets {
+                    let cell = Cell::from_reader(
+                        &mut self.reader,
+                        offset as u64 + page_start,
+                        &page_header,
+                    )?;
+
+                    if let CellType::LeafIndexCell(data) = cell.cell_type {
+                        let key = data.key.columns.get(0).context("Index key missing")?;
+                        match compare_values_ordered(key, filter_value) {
+                            Ordering::Equal => {
+                                // Found a match!
+                                row_ids.push(data.row_id);
+                            }
+                            Ordering::Greater => {
+                                // We've gone past the value, stop.
+                                break;
+                            }
+                            Ordering::Less => {
+                                // Keep searching
+                                continue;
+                            }
+                        }
+                    }
+                }
+                Ok(row_ids)
+            }
+            _ => bail!("Not an index page!"),
         }
     }
 
-    // This `if let` is much cleaner now.
+    fn fetch_row_by_rowid(&mut self, page_num: u64, target_rowid: u64) -> Result<Option<Record>> {
+        let (page_start, header_offset) = if page_num == 1 {
+            // Page 1: page starts at 0, header is at 100
+            (0, 100)
+        } else {
+            // Other pages: page starts at (n-1)*size, header is at (n-1)*size
+            let start = (page_num - 1) * self.page_size as u64;
+            (start, start)
+        };
+
+        self.reader.seek(std::io::SeekFrom::Start(header_offset))?;
+        let page_header = BTreePageHeader::from_reader(&mut self.reader)?;
+        let cell_pointer_array =
+            CellPointerArray::from_reader(&mut self.reader, page_header.number_of_cells as usize)?;
+
+        match page_header.page_type {
+            // --- Table Interior Page (Search) ---
+            PageType::Interior(right_most_pointer) => {
+                for offset in cell_pointer_array.offsets {
+                    let cell = Cell::from_reader(
+                        &mut self.reader,
+                        offset as u64 + page_start,
+                        &page_header,
+                    )?;
+                    if let CellType::InteriorCell(data) = cell.cell_type {
+                        // data.row_id is the largest rowid in the child page
+                        if target_rowid <= data.row_id {
+                            // Found the right child, go down
+                            return self.fetch_row_by_rowid(data.pointer as u64, target_rowid);
+                        }
+                    }
+                }
+                // Not in left children, must be in right-most
+                self.fetch_row_by_rowid(right_most_pointer as u64, target_rowid)
+            }
+
+            // --- Table Leaf Page (Find) ---
+            PageType::Leaf => {
+                for offset in cell_pointer_array.offsets {
+                    let cell = Cell::from_reader(
+                        &mut self.reader,
+                        offset as u64 + page_start,
+                        &page_header,
+                    )?;
+                    if let CellType::LeafCell(data) = cell.cell_type {
+                        if data.row_id == target_rowid {
+                            // Found it!
+                            return Ok(Some(data.payload));
+                        }
+                        if data.row_id > target_rowid {
+                            // We passed it, it doesn't exist
+                            return Ok(None);
+                        }
+                    }
+                }
+                Ok(None) // Not on this page
+            }
+            _ => bail!("Not a table page!"),
+        }
+    }
 }

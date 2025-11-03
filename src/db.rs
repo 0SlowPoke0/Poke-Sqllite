@@ -2,7 +2,7 @@ use std::io::{Cursor, Read, Seek};
 
 use anyhow::{bail, Context, Ok, Result};
 
-use crate::misc::{read_varint, skip_varint};
+use crate::misc::read_varint;
 
 /// Represents the 100-byte file header
 pub struct FileHeader {
@@ -24,14 +24,18 @@ impl FileHeader {
 }
 
 /// Represents the 8 or 12-byte B-tree page header
+#[derive(Debug)]
 pub struct BTreePageHeader {
     pub page_type: PageType,
     pub number_of_cells: u16,
 }
 
+#[derive(Debug)]
 pub enum PageType {
     Leaf,
+    LeafIndex,
     Interior(u32),
+    InteriorIndex(u32),
 }
 
 impl BTreePageHeader {
@@ -53,8 +57,15 @@ impl BTreePageHeader {
                 // In our `buf` (which starts at offset 1), this is at index 2
                 let number_of_cells = u16::from_be_bytes([buf[2], buf[3]]);
 
+                let page;
+                if page_type == 0x0a {
+                    page = PageType::LeafIndex
+                } else {
+                    page = PageType::Leaf
+                }
+
                 Ok(Self {
-                    page_type: PageType::Leaf,
+                    page_type: page,
                     number_of_cells,
                 })
             }
@@ -70,24 +81,21 @@ impl BTreePageHeader {
                 // Read the right most pointer
                 let right_most_pointer = u32::from_be_bytes([buf[7], buf[8], buf[9], buf[10]]);
 
+                let page;
+                if page_type == 0x02 {
+                    page = PageType::InteriorIndex(right_most_pointer)
+                } else {
+                    page = PageType::Interior(right_most_pointer)
+                }
+
                 Ok(Self {
-                    page_type: PageType::Interior(right_most_pointer),
+                    page_type: page,
                     number_of_cells,
                 })
             }
             _ => bail!("Unsupported page type: {}", page_type),
         }
     }
-
-    // pub fn header_len(&self) -> Result<u8> {
-    //     match self.page_type {
-    //         // Leaf Pages (8 bytes total)
-    //         0x0a | 0x0d => Ok(8),
-    //         // Interior Pages (12 bytes total)
-    //         0x02 | 0x05 => Ok(12),
-    //         _ => bail!("Unsupported page type: {}", self.page_type),
-    //     }
-    // }
 }
 
 pub struct CellPointerArray {
@@ -129,17 +137,31 @@ pub struct Cell {
 pub enum CellType {
     InteriorCell(InteriorCellData),
     LeafCell(LeafCellData),
+    InteriorIndexCell(InteriorIndexCellData), // <-- ADD
+    LeafIndexCell(LeafIndexCellData),
+}
+
+#[derive(Debug)]
+pub struct InteriorIndexCellData {
+    pub pointer: u32,
+    pub key: Record,
+}
+
+#[derive(Debug)]
+pub struct LeafIndexCellData {
+    pub row_id: u64, // This is the rowid of the entry in the main table
+    pub key: Record, // This payload is the KEY
 }
 
 #[derive(Debug)]
 pub struct LeafCellData {
-    row_id: u64,
+    pub row_id: u64,
     pub payload: Record,
 }
 
 #[derive(Debug)]
 pub struct InteriorCellData {
-    row_id: u64,
+    pub row_id: u64,
     pub pointer: u32,
 }
 
@@ -149,8 +171,6 @@ impl Cell {
         offset: u64,
         page_header: &BTreePageHeader,
     ) -> Result<Self> {
-        // 1. Seek to the cell's offset
-
         reader
             .seek(std::io::SeekFrom::Start(offset))
             .context(format!("Failed to seek to cell offset {}", offset))?;
@@ -190,6 +210,51 @@ impl Cell {
                     pointer,
                 });
                 return Ok(Cell { cell_type });
+            }
+            PageType::LeafIndex => {
+                let payload_size = read_varint(reader)? as usize;
+
+                let mut payload_bytes = vec![0; payload_size];
+                reader.read_exact(&mut payload_bytes)?;
+                let mut payload = Record::from_payload(&payload_bytes)?;
+
+                let Some(ColumnValue::Integer(row_id_i64)) = payload.columns.pop() else {
+                    bail!("Index leaf cell payload had no rowid");
+                };
+
+                let cell = CellType::LeafIndexCell(LeafIndexCellData {
+                    row_id: row_id_i64 as u64,
+                    key: payload, // `payload` is now just the key
+                });
+
+                // 4. We DO NOT read another varint here.
+                Ok(Cell { cell_type: cell })
+            }
+            PageType::InteriorIndex(..) => {
+                let mut payload_bytes = [0; 4];
+                reader.read_exact(&mut payload_bytes)?;
+                let pointer = u32::from_be_bytes(payload_bytes);
+
+                let payload_size = read_varint(reader)? as usize;
+
+                let mut payload_bytes = vec![0; payload_size];
+                reader.read_exact(&mut payload_bytes)?;
+                let mut payload = Record::from_payload(&payload_bytes)?;
+
+                // 2. We don't need the rowid, but we must remove it
+                //    so `payload` only contains the key.
+                payload
+                    .columns
+                    .pop()
+                    .context("Index interior cell had no rowid")?;
+
+                let cell_type = CellType::InteriorIndexCell(InteriorIndexCellData {
+                    pointer,
+                    key: payload, // `payload` is now just the key
+                });
+
+                // 4. We DO NOT read another varint here.
+                Ok(Cell { cell_type })
             }
         }
     }
@@ -318,4 +383,12 @@ pub enum ColumnValue {
     // SQLite also has 0 and 1 as types
     IntegerZero,
     IntegerOne,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexInfo {
+    pub index_name: String,
+    pub table_name: String,
+    pub root_page: u64,
+    pub indexed_column: String,
 }
