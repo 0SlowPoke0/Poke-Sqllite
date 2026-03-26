@@ -1,77 +1,124 @@
-[![progress-banner](https://backend.codecrafters.io/progress/sqlite/5b54484b-cffd-45db-b111-c6a4191099eb)](https://app.codecrafters.io/users/codecrafters-bot?r=2qF)
+# SQLite Engine Reader in Rust
 
-This is a starting point for Rust solutions to the
-["Build Your Own SQLite" Challenge](https://codecrafters.io/challenges/sqlite).
+A custom SQLite file reader and query engine built from scratch in Rust.
+This project implements core parts of SQLite’s file format, including B-tree traversal and query execution without using any database libraries.
 
-In this challenge, you'll build a barebones SQLite implementation that supports
-basic SQL queries like `SELECT`. Along the way we'll learn about
-[SQLite's file format](https://www.sqlite.org/fileformat.html), how indexed data
-is
-[stored in B-trees](https://jvns.ca/blog/2014/10/02/how-does-sqlite-work-part-2-btrees/)
-and more.
+---
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+## 🚀 Overview
 
-# Passing the first stage
+This project provides a lightweight SQLite engine capable of reading `.db` files, decoding schema information, and executing basic SQL queries. It focuses on understanding how databases store and retrieve data internally.
 
-The entry point for your SQLite implementation is in `src/main.rs`. Study and
-uncomment the relevant code, and push your changes to pass the first stage:
+---
 
-```sh
-git commit -am "pass 1st stage" # any msg
-git push origin master
+## ⚙️ Features
+
+* **SQLite File Parsing**
+
+  * Parses database header and schema metadata
+  * Reads table and index structures directly from disk
+
+* **B-Tree Traversal**
+
+  * Navigates SQLite B-tree pages for table and index access
+  * Supports efficient row lookup and traversal
+
+* **Query Execution Engine**
+
+  * Supports `SELECT` queries with column projection
+  * Implements full-table scans and row counting
+
+* **Filtering & Retrieval**
+
+  * WHERE clause filtering for selective data access
+  * Multi-column data extraction from records
+
+* **Index-Based Lookup**
+
+  * Uses index pages for faster query resolution
+  * Falls back to sequential scans when needed
+
+---
+
+## 🧠 Key Concepts Implemented
+
+* SQLite file format parsing
+* B-tree data structure traversal
+* Query execution planning (scan vs index lookup)
+* Binary data decoding and record interpretation
+* Efficient data access patterns
+
+---
+
+## 🏗️ Project Architecture
+
+```id="sqlite_arch"
+.
+├── main.rs        # CLI entry point and query execution
+├── parser.rs      # SQLite file parsing logic
+├── btree.rs       # B-tree traversal and node handling
+├── query.rs       # Query execution and filtering
 ```
 
-Time to move on to the next stage!
+---
 
-# Stage 2 & beyond
+## 🔄 Execution Flow
 
-Note: This section is for stages 2 and beyond.
+1. Open SQLite database file
+2. Parse schema and table metadata
+3. Traverse B-tree pages to locate records
+4. Execute query:
 
-1. Ensure you have `cargo (1.87)` installed locally
-1. Run `./your_program.sh` to run your program, which is implemented in
-   `src/main.rs`. This command compiles your Rust project, so it might be slow
-   the first time you run it. Subsequent runs will be fast.
-1. Commit your changes and run `git push origin master` to submit your solution
-   to CodeCrafters. Test output will be streamed to your terminal.
+   * Full table scan OR
+   * Index-based lookup
+5. Apply filtering and return results
 
-# Sample Databases
+---
 
-To make it easy to test queries locally, we've added a sample database in the
-root of this repository: `sample.db`.
+## 🧪 Example Usage
 
-This contains two tables: `apples` & `oranges`. You can use this to test your
-implementation for the first 6 stages.
+```bash id="sqlite_run"
+./your_program.sh sample.db "SELECT id, name FROM apples"
+```
 
-You can explore this database by running queries against it like this:
+Output:
 
-```sh
-$ sqlite3 sample.db "select id, name from apples"
+```id="sqlite_out"
 1|Granny Smith
 2|Fuji
 3|Honeycrisp
-4|Golden Delicious
 ```
 
-There are two other databases that you can use:
+---
 
-1. `superheroes.db`:
-   - This is a small version of the test database used in the table-scan stage.
-   - It contains one table: `superheroes`.
-   - It is ~1MB in size.
-1. `companies.db`:
-   - This is a small version of the test database used in the index-scan stage.
-   - It contains one table: `companies`, and one index: `idx_companies_country`
-   - It is ~7MB in size.
+## 🛠️ Build & Run
 
-These aren't included in the repository because they're large in size. You can
-download them by running this script:
-
-```sh
-./download_sample_databases.sh
+```bash id="sqlite_build"
+cargo build --release
+./your_program.sh <database.db> "<SQL query>"
 ```
 
-If the script doesn't work for some reason, you can download the databases
-directly from
-[codecrafters-io/sample-sqlite-databases](https://github.com/codecrafters-io/sample-sqlite-databases).
+---
+
+## ⚡ Key Learnings
+
+* Understanding SQLite internals and storage format
+* Implementing B-tree traversal for structured data
+* Designing a simple query execution engine
+* Handling binary file formats and structured records
+* Balancing full scans vs index-based lookups
+
+---
+
+## 🚀 Future Improvements
+
+* Support for additional SQL operations (`INSERT`, `DELETE`)
+* Query optimization and indexing strategies
+* Support for joins and multi-table queries
+* Caching frequently accessed pages
+
+---
+
+## 📌 Summary
+
+This project demonstrates building a minimal SQLite engine from first principles, showcasing strong understanding of database internals, data structures, and query execution logic.
